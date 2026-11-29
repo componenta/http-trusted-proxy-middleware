@@ -219,9 +219,58 @@ final class TrustedProxyMiddlewareTest extends TestCase
         self::assertSame($trusted ? 'public.test' : 'internal.test', $request->getUri()->getHost());
     }
 
+    public static function mappedNetworks(): iterable
+    {
+        yield 'mapped peer and v4 host' => [['192.0.2.1'], '::ffff:c000:201', '192.0.2.1', true];
+        yield 'mapped host and v4 peer' => [['::ffff:192.0.2.1'], '192.0.2.1', '192.0.2.1', true];
+        yield 'mapped host outside' => [['::ffff:192.0.2.1/128'], '::ffff:c000:202', '192.0.2.2', false];
+        yield 'mapped /96 becomes v4 /0' => [['::ffff:192.0.2.1/96'], '203.0.113.7', '203.0.113.7', true];
+        yield 'mapped /96 does not trust native v6' => [['::ffff:192.0.2.1/96'], '::1', '::1', false];
+        yield 'mapped /95 does not trust v4' => [['::ffff:192.0.2.1/95'], '192.0.2.1', '192.0.2.1', false];
+        yield 'mapped /95 does not trust mapped peers' => [['::ffff:192.0.2.1/95'], '::ffff:192.0.2.1', '192.0.2.1', false];
+        yield 'mapped /95 still trusts matching native v6' => [['::ffff:192.0.2.1/95'], '::fffe:c000:201', '::fffe:c000:201', true];
+        yield 'native v6 /0 does not trust mapped peers' => [['::/0'], '::ffff:192.0.2.1', '192.0.2.1', false];
+        yield 'native v6 /0 trusts native peer' => [['::/0'], '2001:db8::1', '2001:db8::1', true];
+        yield 'compatible IPv6 is not mapped' => [['192.0.2.0/24'], '::c000:201', '::192.0.2.1', false];
+        yield 'host bits cleared' => [['192.0.2.129/25'], '192.0.2.255', '192.0.2.255', true];
+    }
+
+    #[DataProvider('mappedNetworks')]
+    public function testMappedNetworksPreserveTrustBoundary(array $networks, string $peer, string $normalized, bool $trusted): void
+    {
+        $request = $this->processRequest(TrustedHeaders::XForwarded, [
+            'X-Forwarded-For' => '198.51.100.10',
+            'X-Forwarded-Host' => 'public.test',
+        ], $peer, new TrustedProxyConfiguration($networks));
+        self::assertSame($trusted ? '198.51.100.10' : $normalized, $request->getAttribute('client_ip'));
+        self::assertSame($trusted ? 'public.test' : 'internal.test', $request->getUri()->getHost());
+        self::assertFalse($request->hasHeader('X-Forwarded-For'));
+    }
+
+    public function testInvalidPeerCannotAcquireTrustThroughAddressNormalization(): void
+    {
+        foreach ([' 192.0.2.1', '192.0.2.1 ', "192.0.2.1\0", "192.0.2.1\n", '192.000.2.1', '192.0.2.1/32', 'fe80::1%eth0', '[::1]'] as $peer) {
+            $request = $this->processRequest(TrustedHeaders::XForwarded, [
+                'X-Forwarded-For' => '198.51.100.10',
+                'X-Forwarded-Host' => 'public.test',
+            ], $peer, new TrustedProxyConfiguration(['0.0.0.0/0', '::/0']));
+            self::assertSame('', $request->getAttribute('client_ip'), $peer);
+            self::assertSame('internal.test', $request->getUri()->getHost());
+            self::assertFalse($request->hasHeader('X-Forwarded-Host'));
+        }
+    }
+
+    public function testConfigurationKeepsOriginalEntriesAndStrictValidation(): void
+    {
+        $input = ['2001:DB8::7/64', '192.0.2.123/24', '::ffff:192.0.2.1/120'];
+        $configuration = new TrustedProxyConfiguration($input);
+        self::assertSame($input, $configuration->trustedProxies);
+        self::assertSame($input, $configuration->effectiveProxies());
+    }
+
     public static function invalidNetworks(): iterable
     {
-        foreach ([null, 42, [], 'invalid', 'bad/24', '192.0.2.0/33', '192.0.2.0/-1', '192.0.2.0/01', '192.0.2.0/24x', '2001:db8::/129', '192.0.2.0/'] as $entry) {
+        foreach ([null, 42, [], 'invalid', 'bad/24', '192.0.2.0/33', '192.0.2.0/-1', '192.0.2.0/01', '192.0.2.0/24x', '2001:db8::/129', '192.0.2.0/', ' 192.0.2.1', '::/01', '::/1e2', "::/1\0", 'fe80::1%eth0/64', '192.0.2.1/255.255.255.0'] as $entry) {
             yield [$entry];
         }
     }

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Componenta\Http\Middleware\TrustedProxy;
 
+use Componenta\Stdlib\IpNetwork;
+
 /**
  * Configuration for the trusted proxy middleware.
  *
@@ -69,26 +71,8 @@ final readonly class TrustedProxyConfiguration
 
     private function validateEntry(string $entry): void
     {
-        if (str_contains($entry, '/')) {
-            [$ip, $prefix] = explode('/', $entry, 2);
-
-            if (!filter_var($ip, FILTER_VALIDATE_IP)) {
-                throw new \InvalidArgumentException("Invalid IP in CIDR: {$entry}");
-            }
-
-            $prefixLen = (int) $prefix;
-            $isIpv6 = str_contains($ip, ':');
-            $max = $isIpv6 ? 128 : 32;
-
-            if ((string) $prefixLen !== $prefix || $prefixLen < 0 || $prefixLen > $max) {
-                throw new \InvalidArgumentException("Invalid prefix length in CIDR: {$entry}");
-            }
-
-            return;
-        }
-
-        if (!filter_var($entry, FILTER_VALIDATE_IP)) {
-            throw new \InvalidArgumentException("Invalid IP address: {$entry}");
+        if (!IpNetwork::isValid($entry)) {
+            throw new \InvalidArgumentException('Invalid trusted IP address or network.');
         }
     }
 }
