@@ -16,6 +16,41 @@ use Psr\Http\Server\RequestHandlerInterface;
 
 final class TrustedProxyMiddlewareTest extends TestCase
 {
+    public function testTrustedPeerWithoutForwardingLeavesTheUriUntouched(): void
+    {
+        $factory = new Psr17Factory();
+        $uri = 'http://internal.test:8080/health';
+        $params = ['REMOTE_ADDR' => '192.0.2.1'];
+        $downstream = $factory->createServerRequest('GET', $uri, $params)
+            ->withAttribute(TrustedProxyMiddleware::ATTR_CLIENT_IP, '192.0.2.1');
+        $request = $this->createMock(ServerRequestInterface::class);
+        $request->method('getServerParams')->willReturn($params);
+        $request->expects(self::never())->method('getUri');
+        $request->expects(self::never())->method('withUri');
+        $request->expects(self::once())->method('withAttribute')
+            ->with(TrustedProxyMiddleware::ATTR_CLIENT_IP, '192.0.2.1')->willReturn($downstream);
+        $response = $factory->createResponse(204);
+        $handler = $this->createMock(RequestHandlerInterface::class);
+        $handler->expects(self::once())->method('handle')->with($downstream)->willReturn($response);
+        $middleware = new TrustedProxyMiddleware(new TrustedProxyConfiguration(['192.0.2.0/24']));
+
+        self::assertSame($response, $middleware->process($request, $handler));
+    }
+
+    public function testTrustedRequestReadsMultipleForwardedFieldValues(): void
+    {
+        $request = $this->processRequest(TrustedHeaders::Forwarded, [
+            'Forwarded' => [
+                'for=192.0.2.10;proto=https;host="public.test:8443"',
+                'for=10.0.0.2;proto=http;host=internal.test',
+            ],
+        ]);
+
+        self::assertSame('192.0.2.10', $request->getAttribute(TrustedProxyMiddleware::ATTR_CLIENT_IP));
+        self::assertSame('https://public.test:8443/', (string) $request->getUri());
+        self::assertFalse($request->hasHeader('Forwarded'));
+    }
+
     public function testForwardedUsesOneTrustBoundaryAndUnderstandsQuotedStrings(): void
     {
         $request = $this->processRequest(TrustedHeaders::Forwarded, [
@@ -314,7 +349,7 @@ final class TrustedProxyMiddlewareTest extends TestCase
         self::assertSame('http://internal.test:8080/', (string) $request->getUri());
     }
 
-    /** @param array<string, string> $headers */
+    /** @param array<string, string|list<string>> $headers */
     private function processRequest(TrustedHeaders $format, array $headers, string $peer = '10.0.0.1', ?TrustedProxyConfiguration $config = null): ServerRequestInterface
     {
         $factory = new Psr17Factory();

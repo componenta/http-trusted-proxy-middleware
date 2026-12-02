@@ -35,9 +35,9 @@ final readonly class TrustedNetworks
         return self::parseAddress($address)?->value;
     }
 
-    public function contains(string $address): bool
+    public function contains(string|IpAddress $address): bool
     {
-        $ip = self::parseAddress($address);
+        $ip = is_string($address) ? self::parseAddress($address) : ($address->mappedV4() ?? $address);
         if ($ip === null) {
             return false;
         }
@@ -51,7 +51,7 @@ final readonly class TrustedNetworks
         return false;
     }
 
-    private static function parseAddress(string $address): ?IpAddress
+    public static function parseAddress(string $address): ?IpAddress
     {
         // IpAddress accepts surrounding ASCII spaces. REMOTE_ADDR and already
         // parsed forwarding nodes must remain strict at this trust boundary.

@@ -29,10 +29,10 @@ final readonly class TrustedProxyMiddleware implements MiddlewareInterface
     public function process(ServerRequestInterface $request, RequestHandlerInterface $handler): ResponseInterface
     {
         $remote = $request->getServerParams()['REMOTE_ADDR'] ?? null;
-        $peer = is_string($remote) ? TrustedNetworks::normalize($remote) : null;
-        $client = $peer ?? '';
+        $peer = is_string($remote) ? TrustedNetworks::parseAddress($remote) : null;
+        $client = $peer->value ?? '';
         if ($peer !== null && $this->networks->contains($peer)) {
-            [$client, $metadata] = $this->resolve($request, $peer);
+            [$client, $metadata] = $this->resolve($request, $peer->value);
             $request = $this->applyMetadata($request, $metadata);
         }
         $request = $request->withAttribute(self::ATTR_CLIENT_IP, $client);
@@ -48,7 +48,8 @@ final readonly class TrustedProxyMiddleware implements MiddlewareInterface
     private function resolve(ServerRequestInterface $request, string $peer): array
     {
         if ($this->config->trustedHeaders !== TrustedHeaders::XForwarded && $request->hasHeader('Forwarded')) {
-            $elements = ForwardedParser::parse($request->getHeaderLine('Forwarded'));
+            $header = $this->boundedHeaderLine($request, 'Forwarded');
+            $elements = $header === null ? null : ForwardedParser::parse($header);
             if ($elements === null || $elements === []) {
                 return [$peer, []];
             }
@@ -60,7 +61,7 @@ final readonly class TrustedProxyMiddleware implements MiddlewareInterface
                     // An unknown hop is a trust boundary, not a gap to skip.
                     return [$client, []];
                 }
-                $client = $ip;
+                $client = $ip->value;
                 $boundary = $i;
                 if (!$this->networks->contains($ip)) {
                     break;
@@ -79,11 +80,11 @@ final readonly class TrustedProxyMiddleware implements MiddlewareInterface
         $client = $peer;
         $boundary = null;
         for ($i = count($chain) - 1; $i >= 0; --$i) {
-            $ip = TrustedNetworks::normalize($chain[$i]);
+            $ip = TrustedNetworks::parseAddress($chain[$i]);
             if ($ip === null) {
                 return [$client, []];
             }
-            $client = $ip;
+            $client = $ip->value;
             $boundary = $i;
             if (!$this->networks->contains($ip)) {
                 break;
@@ -113,18 +114,42 @@ final readonly class TrustedProxyMiddleware implements MiddlewareInterface
         if (!$request->hasHeader($name)) {
             return [];
         }
-        $value = $request->getHeaderLine($name);
-        if (strlen($value) > ForwardedParser::MAX_HEADER_BYTES) {
+        $value = $this->boundedHeaderLine($request, $name);
+        if ($value === null) {
             return null;
         }
-        $values = array_map(static fn(string $part): string => trim($part, " \t"), explode(',', $value));
-        return count($values) <= ForwardedParser::MAX_HOPS ? $values : null;
+
+        $values = explode(',', $value, ForwardedParser::MAX_HOPS + 1);
+        return count($values) <= ForwardedParser::MAX_HOPS
+            ? array_map(static fn (string $part): string => trim($part, " \t"), $values)
+            : null;
+    }
+
+    private function boundedHeaderLine(ServerRequestInterface $request, string $name): ?string
+    {
+        // PSR-7 combines values with commas. A provider may add optional whitespace.
+        $budget = ForwardedParser::MAX_HEADER_BYTES + 1;
+        foreach ($request->getHeader($name) as $value) {
+            $length = strlen($value);
+            if ($length >= $budget) {
+                return null;
+            }
+            $budget -= $length + 1;
+        }
+
+        $line = $request->getHeaderLine($name);
+        return strlen($line) <= ForwardedParser::MAX_HEADER_BYTES ? $line : null;
     }
 
     /** @param array<string, string> $metadata */
     private function applyMetadata(ServerRequestInterface $request, array $metadata): ServerRequestInterface
     {
-        $uri = $request->getUri();
+        if ($metadata === []) {
+            return $request;
+        }
+
+        $originalUri = $request->getUri();
+        $uri = $originalUri;
         $port = $uri->getPort();
         $scheme = strtolower($metadata['proto'] ?? '');
         if (in_array($scheme, ['http', 'https'], true)) {
@@ -143,7 +168,7 @@ final readonly class TrustedProxyMiddleware implements MiddlewareInterface
         if (isset($metadata['port']) && ForwardedParser::validPort($metadata['port'])) {
             $port = (int) $metadata['port'];
         }
-        if ($uri !== $request->getUri() || $port !== $uri->getPort()) {
+        if ($uri !== $originalUri || $port !== $uri->getPort()) {
             $uri = $uri->withPort($port);
             $request = $request->withUri($uri);
         }

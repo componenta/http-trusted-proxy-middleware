@@ -52,6 +52,9 @@ final class TrustedNetworksTest extends TestCase
 
                 self::assertSame($expected, $trusted->contains($input), "$source/$prefix versus $input");
                 self::assertSame(inet_ntop($packed), TrustedNetworks::normalize($input));
+                $address = TrustedNetworks::parseAddress($input);
+                self::assertNotNull($address);
+                self::assertSame($expected, $trusted->contains($address));
             }
         }
     }

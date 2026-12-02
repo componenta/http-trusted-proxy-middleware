@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Componenta\Http\Middleware\TrustedProxy;
 
+use Componenta\Stdlib\IpAddress;
+
 /** @internal */
 final class ForwardedParser
 {
@@ -16,8 +18,8 @@ final class ForwardedParser
         if (strlen($header) > self::MAX_HEADER_BYTES) {
             return null;
         }
-        $elements = self::split($header, ',');
-        if ($elements === null || count($elements) > self::MAX_HOPS) {
+        $elements = self::split($header, ',', self::MAX_HOPS);
+        if ($elements === null) {
             return null;
         }
         $result = [];
@@ -48,7 +50,7 @@ final class ForwardedParser
     }
 
     /** @return list<string>|null */
-    private static function split(string $value, string $separator): ?array
+    private static function split(string $value, string $separator, int $limit = PHP_INT_MAX): ?array
     {
         $result = [];
         $quoted = false;
@@ -65,6 +67,9 @@ final class ForwardedParser
             if ($char === '"') {
                 $quoted = !$quoted;
             } elseif (!$quoted && $char === $separator) {
+                if (count($result) === $limit - 1) {
+                    return null;
+                }
                 $result[] = substr($value, $start, $i - $start);
                 $start = $i + 1;
             }
@@ -111,7 +116,7 @@ final class ForwardedParser
         return $decoded;
     }
 
-    public static function nodeIp(string $node): ?string
+    public static function nodeIp(string $node): ?IpAddress
     {
         if (preg_match('/^\[([^\]]+)\](?::([0-9]+|_[A-Za-z0-9._-]+))?$/D', $node, $parts) === 1) {
             if (isset($parts[2]) && ctype_digit($parts[2]) && !self::validPort($parts[2])) {
@@ -120,7 +125,7 @@ final class ForwardedParser
             if (filter_var($parts[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
                 return null;
             }
-            return TrustedNetworks::normalize($parts[1]);
+            return TrustedNetworks::parseAddress($parts[1]);
         }
         if (preg_match('/^([0-9.]+):([0-9]+|_[A-Za-z0-9._-]+)$/D', $node, $parts) === 1) {
             if (ctype_digit($parts[2]) && !self::validPort($parts[2])) {
@@ -129,7 +134,7 @@ final class ForwardedParser
             $node = $parts[1];
         }
         return filter_var($node, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false
-            ? TrustedNetworks::normalize($node)
+            ? TrustedNetworks::parseAddress($node)
             : null;
     }
 
