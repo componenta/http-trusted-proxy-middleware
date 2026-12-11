@@ -4,6 +4,7 @@
     "type": "library",
     "license": "MIT",
     "require": {
+        "componenta/http": "^2.1",
         "componenta/ip-address": "^2.0",
         "ext-ctype": "*",
         "ext-filter": "*",

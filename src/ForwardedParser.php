@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Componenta\Http\Middleware\TrustedProxy;
 
+use Componenta\Http\HttpToken;
 use Componenta\Stdlib\IpAddress;
 
 /** @internal */
@@ -31,7 +32,7 @@ final class ForwardedParser
             $directives = [];
             foreach ($pairs as $pair) {
                 $parts = explode('=', trim($pair, " \t"), 2);
-                if (count($parts) !== 2 || !self::isToken($parts[0])) {
+                if (count($parts) !== 2 || !HttpToken::isValid($parts[0])) {
                     return null;
                 }
                 $name = strtolower($parts[0]);
@@ -81,14 +82,9 @@ final class ForwardedParser
         return $result;
     }
 
-    private static function isToken(string $value): bool
-    {
-        return preg_match("@^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$@D", $value) === 1;
-    }
-
     private static function decodeValue(string $value): ?string
     {
-        if (self::isToken($value)) {
+        if (HttpToken::isValid($value)) {
             return $value;
         }
         if (strlen($value) < 2 || $value[0] !== '"' || !str_ends_with($value, '"')) {
