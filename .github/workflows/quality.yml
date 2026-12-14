@@ -34,7 +34,7 @@ jobs:
       - &pin_http_tokens
 
         name: Pin componenta/http for shared HTTP tokens
-        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212'
+        if: github.ref == 'refs/heads/dev'
         shell: bash
         run: |
           set -euo pipefail
@@ -80,7 +80,7 @@ jobs:
       - &verify_http_tokens
 
         name: Verify the installed HTTP token source
-        if: github.ref == 'refs/heads/refactor/shared-contracts-20261212'
+        if: github.ref == 'refs/heads/dev'
         shell: bash
         run: |
           php -r '
