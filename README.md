@@ -46,4 +46,4 @@ Run regression tests with `composer test`.
 
 ### Shared IP network implementation
 
-Trusted proxy matching uses `componenta/ip-address:^2.0` and `IpNetwork`. The middleware normalizes IPv4-mapped peers to IPv4. Mapped CIDRs at `/96` or longer are converted to IPv4 networks. Broader IPv6 prefixes retain their original family.
+Trusted proxy matching uses `componenta/ip-address:^2.0.1` and `IpNetwork`. The middleware normalizes IPv4-mapped peers to IPv4. Mapped CIDRs at `/96` or longer are converted to IPv4 networks. Broader IPv6 prefixes retain their original family.

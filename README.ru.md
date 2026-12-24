@@ -50,4 +50,4 @@ $middleware = new TrustedProxyMiddleware(new TrustedProxyConfiguration(
 
 ### Общая реализация IP-сетей
 
-Проверка доверенных прокси использует `componenta/ip-address:^2.0` и `IpNetwork`. Middleware нормализует IPv4-mapped адреса в IPv4. Mapped-сети с префиксом `/96` и длиннее преобразуются в IPv4-сети. Более широкие IPv6-сети сохраняют своё семейство.
+Проверка доверенных прокси использует `componenta/ip-address:^2.0.1` и `IpNetwork`. Middleware нормализует IPv4-mapped адреса в IPv4. Mapped-сети с префиксом `/96` и длиннее преобразуются в IPv4-сети. Более широкие IPv6-сети сохраняют своё семейство.
