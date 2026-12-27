@@ -229,6 +229,121 @@ final class TrustedProxyMiddlewareTest extends TestCase
         ])->getAttribute('client_ip'));
     }
 
+    public function testForwardedByteLimitAppliesToTheCombinedHeaderValues(): void
+    {
+        $prefix = 'for=192.0.2.10;host="Public.Test:8443";proto=https;ext="';
+        $last = 'for=10.0.0.2;host=internal.test;proto=http';
+        $probe = (new Psr17Factory())->createServerRequest('GET', '/')
+            ->withHeader('Forwarded', [$prefix . '"', $last]);
+        $padding = 16384 - strlen($probe->getHeaderLine('Forwarded'));
+        $first = $prefix . str_repeat('a', $padding);
+
+        $atLimit = $this->processRequest(TrustedHeaders::Forwarded, ['Forwarded' => [$first . '"', $last]]);
+        self::assertSame('192.0.2.10', $atLimit->getAttribute('client_ip'));
+        self::assertSame('https://public.test:8443/', (string) $atLimit->getUri());
+
+        $overLimit = $this->processRequest(TrustedHeaders::Forwarded, ['Forwarded' => [$first . 'a"', $last]]);
+        self::assertSame('10.0.0.1', $overLimit->getAttribute('client_ip'));
+        self::assertSame('http://internal.test:8080/', (string) $overLimit->getUri());
+    }
+
+    #[DataProvider('overBudgetForwardedFields')]
+    public function testAnOverBudgetHeaderIsRejectedBeforeConcatenatingItsValues(array $fields): void
+    {
+        $factory = new Psr17Factory();
+        $handler = $this->createStub(RequestHandlerInterface::class);
+        $handler->method('handle')->willReturn($factory->createResponse(204));
+        $request = $this->createMock(ServerRequestInterface::class);
+        $request->method('getServerParams')->willReturn(['REMOTE_ADDR' => '10.0.0.1']);
+        $request->method('hasHeader')->willReturnCallback(static fn (string $name): bool => $name === 'Forwarded');
+        $request->expects(self::once())->method('getHeader')->with('Forwarded')->willReturn($fields);
+        $request->expects(self::never())->method('getHeaderLine');
+        $request->expects(self::once())->method('withAttribute')->with('client_ip', '10.0.0.1')->willReturnSelf();
+        $request->expects(self::once())->method('withoutHeader')->with('Forwarded')->willReturnSelf();
+
+        $proxy = new TrustedProxyMiddleware(new TrustedProxyConfiguration(['10.0.0.0/8'], TrustedHeaders::Forwarded));
+        self::assertSame(204, $proxy->process($request, $handler)->getStatusCode());
+    }
+
+    /** @return iterable<string,array{list<string>}> */
+    public static function overBudgetForwardedFields(): iterable
+    {
+        yield 'single field' => [[str_repeat('a', 16385)]];
+        yield 'comma exhausts the remaining budget' => [[str_repeat('a', 16383), 'b']];
+        yield 'multiple commas consume the budget' => [[str_repeat('a', 16381), 'b', 'c']];
+    }
+
+    public function testAllTrustedForwardedHopsUseTheEarliestHopAndItsAuthority(): void
+    {
+        $request = $this->processRequest(TrustedHeaders::Forwarded, [
+            'Forwarded' => 'for=10.0.0.2;proto=https;host="public.test:8443", '
+                . 'for=10.0.0.3;proto=http;host=internal.test, for=10.0.0.4;proto=http;host=near.test',
+        ]);
+        self::assertSame('10.0.0.2', $request->getAttribute('client_ip'));
+        self::assertSame('https://public.test:8443/', (string) $request->getUri());
+    }
+
+    public function testPortOnlyMetadataChangesAnOtherwiseUnmodifiedUri(): void
+    {
+        $request = $this->processRequest(TrustedHeaders::XForwarded, ['X-Forwarded-Port' => '8443']);
+        self::assertSame('10.0.0.1', $request->getAttribute('client_ip'));
+        self::assertSame('http://internal.test:8443/', (string) $request->getUri());
+        self::assertSame('internal.test:8443', $request->getHeaderLine('Host'));
+    }
+
+    #[DataProvider('forwardedIpv6NodePorts')]
+    public function testForwardedIpv6NodeRecognizesOptionalPorts(string $port, bool $valid): void
+    {
+        $header = 'for="[2001:DB8::a]' . $port . '";host=public.test;proto=https';
+        $request = $this->processRequest(TrustedHeaders::Forwarded, ['Forwarded' => $header]);
+
+        self::assertSame($valid ? '2001:db8::a' : '10.0.0.1', $request->getAttribute('client_ip'));
+        self::assertSame($valid ? 'https://public.test/' : 'http://internal.test:8080/', (string) $request->getUri());
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function forwardedIpv6NodePorts(): iterable
+    {
+        yield 'no port' => ['', true];
+        yield 'minimum port with leading zeros' => [':00001', true];
+        yield 'maximum port' => [':65535', true];
+        yield 'obfuscated port' => [':_edge-1', true];
+        yield 'zero port' => [':0', false];
+        yield 'out of range' => [':65536', false];
+        yield 'overlong decimal port' => [':000001', false];
+    }
+
+    public function testForwardedQuotedPairsAndHorizontalTabsAreAcceptedTogether(): void
+    {
+        $header = 'for="192.0.2.10:1";host="Public\.Test";proto="HTTPS";ext="note' . "\t" . '9"';
+        $request = $this->processRequest(TrustedHeaders::Forwarded, ['Forwarded' => $header]);
+
+        self::assertSame('192.0.2.10', $request->getAttribute('client_ip'));
+        self::assertSame('https://public.test/', (string) $request->getUri());
+    }
+
+    public function testQuotedExtensionAllowsSpacesAndVisiblePunctuation(): void
+    {
+        $request = $this->processRequest(TrustedHeaders::Forwarded, [
+            'Forwarded' => 'for=192.0.2.10;host=public.test;proto=https;ext="edge ~ west"',
+        ]);
+
+        self::assertSame('192.0.2.10', $request->getAttribute('client_ip'));
+        self::assertSame('https://public.test/', (string) $request->getUri());
+    }
+
+    public function testPrivateTrustDoesNotDiscardExplicitProxies(): void
+    {
+        $config = new TrustedProxyConfiguration(['192.0.2.10', '192.0.2.11'], TrustedHeaders::XForwarded, true);
+        self::assertSame(['192.0.2.10', '192.0.2.11'], array_slice($config->effectiveProxies(), 0, 2));
+
+        $headers = ['X-Forwarded-For' => '198.51.100.55'];
+        foreach (['192.0.2.10', '192.0.2.11', '10.0.0.1'] as $peer) {
+            $request = $this->processRequest(TrustedHeaders::XForwarded, $headers, $peer, $config);
+            self::assertSame('198.51.100.55', $request->getAttribute('client_ip'));
+        }
+    }
+
     public static function networks(): iterable
     {
         yield 'ipv4 partial byte inside' => [['192.0.2.0/31'], '192.0.2.1', true];
