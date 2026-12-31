@@ -61,6 +61,21 @@ final class TrustedProxyMiddlewareTest extends TestCase
         self::assertFalse($request->hasHeader('Forwarded'));
     }
 
+    public function testForwardedModeIgnoresOtherFieldsWhenForwardedIsAbsent(): void
+    {
+        $request = $this->processRequest(TrustedHeaders::Forwarded, [
+            'X-Forwarded-For' => '192.0.2.10',
+            'X-Forwarded-Host' => 'public.test',
+            'X-Forwarded-Proto' => 'https',
+        ]);
+
+        self::assertSame('10.0.0.1', $request->getAttribute('client_ip'));
+        self::assertSame('http://internal.test:8080/', (string) $request->getUri());
+        self::assertFalse($request->hasHeader('X-Forwarded-For'));
+        self::assertFalse($request->hasHeader('X-Forwarded-Host'));
+        self::assertFalse($request->hasHeader('X-Forwarded-Proto'));
+    }
+
     public function testUnknownHopDoesNotExposeEarlierClaims(): void
     {
         $request = $this->processRequest(TrustedHeaders::Forwarded, [
@@ -91,6 +106,17 @@ final class TrustedProxyMiddlewareTest extends TestCase
             'X-Forwarded-Host' => 'untrusted.test',
         ]);
         self::assertSame('internal.test', $request->getUri()->getHost());
+    }
+
+    public function testMissingPeerLeavesTheClientUnknownAndTheOriginalUriIntact(): void
+    {
+        $request = $this->processRequest(TrustedHeaders::All, [
+            'Forwarded' => 'for=192.0.2.10;host=public.test;proto=https',
+        ], peer: null);
+
+        self::assertSame('', $request->getAttribute('client_ip'));
+        self::assertSame('http://internal.test:8080/', (string) $request->getUri());
+        self::assertFalse($request->hasHeader('Forwarded'));
     }
 
     public function testUntrustedPeerCannotSupplyForwardingHeaders(): void
@@ -167,6 +193,7 @@ final class TrustedProxyMiddlewareTest extends TestCase
         yield 'duplicate directive' => ['for=192.0.2.10;FOR=203.0.113.99'];
         yield 'invalid directive name' => ['for=192.0.2.10;bad name=value'];
         yield 'unclosed quote' => ['for=192.0.2.10;ext="a,b'];
+        yield 'incomplete quoted pair' => ['for=192.0.2.10;ext="last\\'];
         yield 'unescaped internal quote' => ['for=192.0.2.10;ext="a"b"c"'];
         yield 'malformed value' => ['for=192.0.2.10;ext=not a token'];
         yield 'invalid bracketed address' => ['for="[192.0.2.10]"'];
@@ -465,10 +492,10 @@ final class TrustedProxyMiddlewareTest extends TestCase
     }
 
     /** @param array<string, string|list<string>> $headers */
-    private function processRequest(TrustedHeaders $format, array $headers, string $peer = '10.0.0.1', ?TrustedProxyConfiguration $config = null): ServerRequestInterface
+    private function processRequest(TrustedHeaders $format, array $headers, ?string $peer = '10.0.0.1', ?TrustedProxyConfiguration $config = null): ServerRequestInterface
     {
         $factory = new Psr17Factory();
-        $request = $factory->createServerRequest('GET', 'http://internal.test:8080/', ['REMOTE_ADDR' => $peer]);
+        $request = $factory->createServerRequest('GET', 'http://internal.test:8080/', $peer === null ? [] : ['REMOTE_ADDR' => $peer]);
         foreach ($headers as $name => $value) {
             $request = $request->withHeader($name, $value);
         }
